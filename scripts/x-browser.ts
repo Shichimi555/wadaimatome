@@ -18,6 +18,23 @@ export class WrongAccountError extends Error {}
 export class ComposeMismatchError extends Error {}
 export class PostRejectedError extends Error {}
 export class PostUnconfirmedError extends Error {}
+export class AccountLockedError extends Error {}
+
+/**
+ * Throws when X has sent the session somewhere other than the timeline.
+ * /account/access is the lock page X shows after flagging the account: the
+ * cookies stay valid, but nothing loads until someone clears the challenge in
+ * a real browser. It arrives late, behind a Cloudflare check, so callers
+ * re-check after anything that waits.
+ */
+export function assertNotRedirected(url: string): void {
+  if (/\/account\/access/.test(url)) {
+    throw new AccountLockedError(`X locked the account (${url}).`);
+  }
+  if (/\/(login|i\/flow)/.test(url)) {
+    throw new SessionExpiredError('Redirected to login: the cookies are no longer valid.');
+  }
+}
 
 /** Draft.js keeps each line in its own block; that is where the text lives. */
 export const COMPOSER_BLOCKS = '[data-contents] > div';
@@ -89,13 +106,36 @@ export interface PostOptions {
    * posting this site's articles from an unrelated account.
    */
   expectedHandle?: string;
+  /**
+   * Image to attach. Posts with media are shown to more people than bare
+   * text; a failed upload is logged and the post goes out as text rather than
+   * not at all.
+   */
+  imagePath?: string;
+  /**
+   * Posted as a reply to the new post once it is up, for carrying the link
+   * outside the main post. Needs the new post's URL, so it is skipped (with a
+   * warning) when X does not give one back. A failure here never undoes the
+   * main post.
+   */
+  replyText?: string;
 }
+
+export interface PostResult {
+  /** URL of the new post, or '' when it went out but X did not say where. */
+  url: string;
+  /** Whether the reply in `replyText` went out. */
+  replied: boolean;
+}
+
+const FILE_INPUT = 'input[data-testid="fileInput"]';
+const ATTACHMENTS = '[data-testid="attachments"]';
 
 /**
  * Posts a single tweet. Returns the URL of the new post when X gives us one,
  * an empty string when it posted but the URL could not be read, or throws.
  */
-export async function postTweet(text: string, options: PostOptions): Promise<string> {
+export async function postTweet(text: string, options: PostOptions): Promise<PostResult> {
   const cookies = loadCookies(options.cookiePath);
 
   // Chromium, not Firefox: Firefox's contenteditable handling loses CJK text
@@ -116,11 +156,10 @@ export async function postTweet(text: string, options: PostOptions): Promise<str
     // so networkidle only fires by luck.
     await page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
-    if (/\/(login|i\/flow)/.test(page.url())) {
-      throw new SessionExpiredError('Redirected to login: the cookies are no longer valid.');
-    }
+    assertNotRedirected(page.url());
 
     const handle = await readActiveHandle(page);
+    assertNotRedirected(page.url());
     console.log(`[INFO] Signed in as @${handle || '(unknown)'}`);
     if (options.expectedHandle && handle && handle.toLowerCase() !== options.expectedHandle.toLowerCase()) {
       throw new WrongAccountError(
@@ -128,62 +167,122 @@ export async function postTweet(text: string, options: PostOptions): Promise<str
       );
     }
 
-    const composer = page.locator(COMPOSER);
-    await composer.waitFor({ state: 'visible', timeout: 60000 });
-    await composer.click({ force: true });
-
-    await composer.fill(text);
-
-    // Verify before clicking anything. document.execCommand('insertText'),
-    // which the implementation this was ported from uses, gets applied twice
-    // by Draft.js in both Firefox and Chromium and silently doubles the body.
-    const composed = await readComposerText(page);
-    if (composed !== text) {
-      throw new ComposeMismatchError(
-        `Composer holds different text than intended.\n--- intended ---\n${text}\n--- composer ---\n${composed}`
-      );
-    }
-
-    const postButton = page.locator(POST_BUTTON);
-    await postButton.waitFor({ state: 'visible', timeout: 15000 });
-
-    // X leaves the button disabled when it will not accept the draft -- most
-    // often because it is over the character limit. Treating that as a
-    // transient wait means clicking a dead button and calling it a success.
-    try {
-      await page.waitForFunction(
-        (sel: string) => {
-          const el = document.querySelector(sel);
-          return el !== null && el.getAttribute('aria-disabled') !== 'true';
-        },
-        '[data-testid="tweetButtonInline"]',
-        { timeout: 15000 }
-      );
-    } catch {
-      throw new PostRejectedError(
-        'X kept the post button disabled, so it will not accept this draft. ' +
-          'Most likely the text is over the limit.'
-      );
-    }
+    const composed = await compose(page, text, options.imagePath);
 
     if (options.dryRun) {
       console.log(`[DRY RUN] Composer verified:\n${composed}`);
+      if (options.replyText) console.log(`[DRY RUN] Would reply with:\n${options.replyText}`);
       console.log('[DRY RUN] Not posting.');
-      return '';
+      return { url: '', replied: false };
     }
 
-    // Playwright's own click does not work on this button: without force its
-    // actionability checks never pass and it times out, and with force it
-    // dispatches at coordinates that X's handler ignores -- which is why ten
-    // scheduled runs composed a post and then silently sent nothing. Calling
-    // click() on the element itself does fire X's handler.
-    await page.evaluate((sel: string) => {
-      (document.querySelector(sel) as HTMLElement | null)?.click();
-    }, POST_BUTTON);
+    await clickPost(page);
+    const url = await waitForPostedUrl(page);
 
-    return await waitForPostedUrl(page);
+    let replied = false;
+    if (options.replyText) {
+      if (!url) {
+        console.warn('[WARN] Posted, but X did not give the new URL, so the reply was skipped.');
+      } else {
+        replied = await postReply(page, url, options.replyText);
+      }
+    }
+    return { url, replied };
   } finally {
     await browser.close();
+  }
+}
+
+/**
+ * Fills the composer on the current page (the timeline, or a post's reply
+ * box -- X uses the same test ids for both), attaches the image, and waits
+ * until X will accept the draft. Returns the text as the composer holds it.
+ */
+async function compose(page: any, text: string, imagePath?: string): Promise<string> {
+  const composer = page.locator(COMPOSER).first();
+  try {
+    await composer.waitFor({ state: 'visible', timeout: 60000 });
+  } catch (err) {
+    assertNotRedirected(page.url());
+    throw err;
+  }
+  await composer.click({ force: true });
+
+  await composer.fill(text);
+
+  // Verify before clicking anything. document.execCommand('insertText'),
+  // which the implementation this was ported from uses, gets applied twice
+  // by Draft.js in both Firefox and Chromium and silently doubles the body.
+  const composed = await readComposerText(page);
+  if (composed !== text) {
+    throw new ComposeMismatchError(
+      `Composer holds different text than intended.\n--- intended ---\n${text}\n--- composer ---\n${composed}`
+    );
+  }
+
+  if (imagePath) await attachImage(page, imagePath);
+
+  const postButton = page.locator(POST_BUTTON);
+  await postButton.waitFor({ state: 'visible', timeout: 15000 });
+
+  // X leaves the button disabled when it will not accept the draft -- most
+  // often because it is over the character limit, or while an image is still
+  // uploading. Treating that as a transient wait means clicking a dead button
+  // and calling it a success.
+  try {
+    await page.waitForFunction(
+      (sel: string) => {
+        const el = document.querySelector(sel);
+        return el !== null && el.getAttribute('aria-disabled') !== 'true';
+      },
+      POST_BUTTON,
+      { timeout: 60000 }
+    );
+  } catch {
+    throw new PostRejectedError(
+      'X kept the post button disabled, so it will not accept this draft. ' +
+        'Most likely the text is over the limit.'
+    );
+  }
+  return composed;
+}
+
+async function attachImage(page: any, imagePath: string): Promise<void> {
+  try {
+    await page.locator(FILE_INPUT).first().setInputFiles(imagePath);
+    await page.locator(ATTACHMENTS).first().waitFor({ state: 'visible', timeout: 30000 });
+    console.log('[INFO] Image attached');
+  } catch (err) {
+    const line = err instanceof Error ? err.message.split('\n')[0] : String(err);
+    console.warn(`[WARN] Could not attach the image, posting text only: ${line}`);
+  }
+}
+
+// Playwright's own click does not work on this button: without force its
+// actionability checks never pass and it times out, and with force it
+// dispatches at coordinates that X's handler ignores -- which is why ten
+// scheduled runs composed a post and then silently sent nothing. Calling
+// click() on the element itself does fire X's handler.
+async function clickPost(page: any): Promise<void> {
+  await page.evaluate((sel: string) => {
+    (document.querySelector(sel) as HTMLElement | null)?.click();
+  }, POST_BUTTON);
+}
+
+/** Replies to a post of ours. Never throws: the post it hangs off is already out. */
+async function postReply(page: any, postUrl: string, text: string): Promise<boolean> {
+  try {
+    await page.goto(postUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    assertNotRedirected(page.url());
+    await compose(page, text);
+    await clickPost(page);
+    await waitForPostedUrl(page);
+    console.log('[INFO] Reply posted');
+    return true;
+  } catch (err) {
+    const line = err instanceof Error ? err.message.split('\n')[0] : String(err);
+    console.warn(`[WARN] Reply failed (the post itself is up): ${line}`);
+    return false;
   }
 }
 

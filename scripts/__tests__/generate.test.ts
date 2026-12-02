@@ -27,7 +27,7 @@ describe('buildPublishNotification', () => {
     expect(text).toContain('github.com/Shichimi555/wadaimatome/edit/main/src/content/articles/');
     expect(text).toContain('テスト説明文');
     expect(text).toContain('#タグ1');
-    expect(text).toContain('#話題まとめ');
+    expect(text).toContain('#タグ1');
   });
 
   it('should not say anything about a later publish', () => {

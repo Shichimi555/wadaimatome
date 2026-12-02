@@ -7,6 +7,12 @@ export interface ArticleDraft {
   description: string;
   body: string;
   tags: string[];
+  /**
+   * Copy written for X, separate from the OGP description. Older engines and
+   * a model that ignores the field leave it empty; callers fall back to the
+   * description.
+   */
+  post: string;
 }
 
 /** The half of the prompt that must not drift between engines. */
@@ -14,6 +20,7 @@ const OUTPUT_SPEC = `以下のJSON形式で出力してください。他のテ�
 {
   "title": "キャッチーなタイトル（30〜40文字）",
   "description": "OGP用の説明文（120文字以内）",
+  "post": "Xに投稿する本文（全角100文字以内）",
   "tags": ["タグ1", "タグ2", "タグ3"],
   "body": "## セクション1\\n\\n本文...\\n\\n## セクション2\\n\\n本文...\\n\\n## まとめ\\n\\nまとめ..."
 }
@@ -24,7 +31,14 @@ const OUTPUT_SPEC = `以下のJSON形式で出力してください。他のテ�
 - 「ネットの反応」セクションは書かないこと（実際のSNS投稿を後から自動で差し込むため）
 - SNSの投稿内容を創作・引用しないこと
 - タグは3〜5個
-- bodyはMarkdown形式`;
+- bodyはMarkdown形式
+
+postの書き方（Xで検索・タイムラインから読まれるための文）:
+- 1文目で「いつ・どこで・誰が・何が起きたか」を固有名詞と数字を入れて言い切る
+- キーワードをそのままの表記で必ず含める
+- 「〜についてお伝えします」「詳しくはこちら」「まとめました」など記事への誘導や前置きは書かない
+- 分かっていないことは書かない。煽り・憶測はしない
+- ハッシュタグ・URL・絵文字は入れない（後から自動で付ける）`;
 
 const INTRO = 'あなたはトレンドニュースのキュレーターです。以下のトレンドキーワードについて、日本語で記事を書いてください。';
 
@@ -88,5 +102,6 @@ export function parseDraft(text: string, context: string): ArticleDraft {
     description: parsed.description,
     body: parsed.body,
     tags: parsed.tags.map(String),
+    post: typeof parsed.post === 'string' ? parsed.post.trim() : '',
   };
 }

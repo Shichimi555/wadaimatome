@@ -59,13 +59,19 @@ describe('both prompts', () => {
 });
 
 describe('parseDraft', () => {
-  it('returns the four fields', () => {
+  it('returns the four fields, with an empty post when the model wrote none', () => {
     expect(parseDraft(valid, 'test')).toEqual({
       title: 'タイトル',
       description: '説明',
       tags: ['a', 'b'],
       body: '## 見出し\n本文',
+      post: '',
     });
+  });
+
+  it('keeps the copy written for X', () => {
+    const withPost = JSON.stringify({ title: 'a', description: 'b', tags: [], body: 'c', post: ' 投稿文 ' });
+    expect(parseDraft(withPost, 'test').post).toBe('投稿文');
   });
 
   it('ignores prose around the object', () => {

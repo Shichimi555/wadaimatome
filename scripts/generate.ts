@@ -25,6 +25,8 @@ export interface PublishedArticle {
   slug: string;
   description: string;
   tags: string[];
+  post?: string;
+  keyword?: string;
 }
 
 function editUrl(slug: string): string {
@@ -105,6 +107,8 @@ export function buildPublishNotification(articles: PublishedArticle[]): string {
     const tweet = buildTweet({
       title: a.title,
       description: a.description,
+      post: a.post,
+      keyword: a.keyword,
       url,
       tags: a.tags,
     });
@@ -354,6 +358,8 @@ async function main() {
         slug,
         description: article.description,
         tags: article.tags,
+        post: article.post,
+        keyword: article.trendKeyword,
       });
       console.log(`Written: ${path}`);
     } catch (err) {

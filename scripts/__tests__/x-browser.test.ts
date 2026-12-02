@@ -4,6 +4,8 @@ import {
   hasSessionCookies,
   loadCookies,
   extractHandle,
+  assertNotRedirected,
+  AccountLockedError,
   SessionExpiredError,
 } from '../x-browser';
 
@@ -67,6 +69,21 @@ describe('extractHandle', () => {
 
   it('should not run past the 15 character handle limit', () => {
     expect(extractHandle('@abcdefghijklmnopqrstuvwxyz')).toBe('abcdefghijklmno');
+  });
+});
+
+describe('assertNotRedirected', () => {
+  it('should pass on the timeline', () => {
+    expect(() => assertNotRedirected('https://x.com/home')).not.toThrow();
+  });
+
+  it('should report the lock page as a locked account', () => {
+    expect(() => assertNotRedirected('https://x.com/account/access')).toThrow(AccountLockedError);
+  });
+
+  it('should report the login flow as an expired session', () => {
+    expect(() => assertNotRedirected('https://x.com/i/flow/login')).toThrow(SessionExpiredError);
+    expect(() => assertNotRedirected('https://x.com/login')).toThrow(SessionExpiredError);
   });
 });
 
