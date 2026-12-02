@@ -26,6 +26,7 @@ pnpm-debug.log*
 # X session cookies (secret) and local posting history
 *cookies*.txt
 data/tweet-history.json
+data/tweet-state.json
 tweet.log*
 generate.log*
 

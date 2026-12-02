@@ -11,6 +11,8 @@ const articles = defineCollection({
     trendKeyword: z.string(),
     trafficVolume: z.number(),
     heroImage: z.string().optional(),
+    /** Copy written for X by the same model call as the article. */
+    post: z.string().optional(),
     draft: z.boolean().optional(),
   }),
 });

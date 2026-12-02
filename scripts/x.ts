@@ -47,20 +47,55 @@ export function toHashtag(tag: string): string {
   return tag.replace(/[^\p{L}\p{N}_]/gu, '');
 }
 
-export function buildTweet(opts: {
+/** Longer than this and a hashtag is a sentence nobody searches for. */
+const MAX_HASHTAG_LENGTH = 15;
+const MAX_HASHTAGS = 2;
+
+/**
+ * Hashtags people actually search: the trend keyword first (it is, by
+ * definition, what is being searched right now), split on its spaces so
+ * "地震 福岡" becomes #地震 #福岡 rather than #地震福岡, then the model's tags.
+ *
+ * There used to be a fixed #話題まとめ on every post. Nobody searches it, and
+ * the same tag on every automated post is one more thing that makes an
+ * account look like a bot.
+ */
+export function pickHashtags(keyword: string, tags: string[]): string[] {
+  const candidates = [...keyword.split(/[\s　]+/), ...tags]
+    .map(toHashtag)
+    .filter((t) => t.length >= 2 && t.length <= MAX_HASHTAG_LENGTH && !/^\d+$/.test(t));
+  return [...new Set(candidates)].slice(0, MAX_HASHTAGS);
+}
+
+export interface TweetSource {
   title: string;
   description: string;
+  /** Copy the model wrote for X. Preferred over the description when present. */
+  post?: string;
+  /** The Google Trends keyword the article was written for. */
+  keyword?: string;
   url: string;
   tags: string[];
-}): string {
-  const hashtags = [
-    ...opts.tags.map(toHashtag).filter(Boolean).slice(0, 2),
-    '話題まとめ',
-  ]
+}
+
+/**
+ * The text of the post itself. With `link: 'none'` the URL is left out, for
+ * when it goes in a reply instead: X shows link posts to fewer people.
+ */
+export function buildTweet(opts: TweetSource, link: 'inline' | 'none' = 'inline'): string {
+  const hashtags = pickHashtags(opts.keyword ?? '', opts.tags)
     .map((t) => `#${t}`)
     .join(' ');
 
-  const tail = `\n${opts.url}\n${hashtags}`;
-  const lead = opts.description.trim() || opts.title.trim();
+  const tail = [hashtags, link === 'inline' ? opts.url : '']
+    .filter(Boolean)
+    .map((line) => `\n${line}`)
+    .join('');
+  const lead = opts.post?.trim() || opts.description.trim() || opts.title.trim();
   return truncateToWeight(lead, TWEET_LIMIT - weightedLength(tail)) + tail;
+}
+
+/** The self-reply that carries the link when the post itself does not. */
+export function buildLinkReply(url: string): string {
+  return `詳しくはこちら\n${url}`;
 }

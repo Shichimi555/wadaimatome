@@ -6,6 +6,8 @@ import { fetchTweets, formatTweetsHtml } from './tweets';
 export interface GeneratedArticle {
   title: string;
   description: string;
+  /** Copy for X; empty when the engine did not write one. */
+  post: string;
   body: string;
   tags: string[];
   trendKeyword: string;
@@ -56,6 +58,7 @@ export async function generateArticle(
   return {
     title: written.title,
     description: written.description,
+    post: written.post,
     body,
     tags: written.tags,
     trendKeyword: trend.title,

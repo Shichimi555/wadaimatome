@@ -2,6 +2,10 @@ import { describe, it, expect } from 'vitest';
 import {
   breakingScore,
   jstDay,
+  jstHour,
+  parseActiveHours,
+  shouldWaitOut,
+  ogImageUrl,
   parseArticle,
   selectArticles,
   type ArticleMeta,
@@ -51,6 +55,8 @@ tags: ["台風", "気象"]
       description: '関東に上陸の見込み',
       tags: ['台風', '気象'],
       pubDate: new Date('2026-08-18T09:00:00+09:00'),
+      post: '',
+      keyword: '',
     });
   });
 
@@ -206,5 +212,72 @@ describe('selectArticles', () => {
     expect(
       selectArticles(articles, history(), NOW, { perRunLimit: 3, dailyLimit: 10 })
     ).toHaveLength(3);
+  });
+});
+
+describe('posting window', () => {
+  const fresh = (slug: string, pubDate: Date) => breaking(slug, pubDate);
+
+  it('should not post in the middle of the night', () => {
+    const night = new Date('2026-08-18T02:50:00+09:00');
+    expect(selectArticles([fresh('a', new Date('2026-08-18T02:10:00+09:00'))], history(), night)).toEqual([]);
+  });
+
+  it('should drop news older than the age limit', () => {
+    const picked = selectArticles([fresh('old', new Date('2026-08-18T03:00:00+09:00'))], history(), NOW, {
+      maxAgeHours: 6,
+    });
+    expect(picked).toEqual([]);
+  });
+
+  it('should keep a gap after the previous post', () => {
+    const recent = history([{ slug: 'x', at: '2026-08-18T11:00:00+09:00' }]);
+    expect(selectArticles([fresh('a', new Date('2026-08-18T11:30:00+09:00'))], recent, NOW, { minGapMinutes: 110 })).toEqual([]);
+    const older = history([{ slug: 'x', at: '2026-08-18T09:30:00+09:00' }]);
+    expect(selectArticles([fresh('a', new Date('2026-08-18T11:30:00+09:00'))], older, NOW, { minGapMinutes: 110 })).toHaveLength(1);
+  });
+
+  it('should parse the active hours setting', () => {
+    expect(parseActiveHours('7-24')).toEqual([7, 24]);
+    expect(parseActiveHours('nonsense')).toEqual([0, 24]);
+    expect(jstHour(new Date('2026-08-18T15:30:00Z'))).toBe(0);
+  });
+});
+
+describe('parseArticle copy for X', () => {
+  it('should read the post and the trend keyword, unescaping quotes', () => {
+    const md = `---\ntitle: "t"\ndescription: "d"\npubDate: 2026-08-18T09:00:00+09:00\ntags: []\ntrendKeyword: "新宿 火事"\npost: "\\"速報\\"新宿で火事"\n---\n`;
+    const parsed = parseArticle('a.md', md);
+    expect(parsed?.post).toBe('"速報"新宿で火事');
+    expect(parsed?.keyword).toBe('新宿 火事');
+  });
+});
+
+describe('shouldWaitOut', () => {
+  const now = new Date('2026-08-18T12:00:00+09:00');
+  const state = { since: '2026-08-18T10:00:00+09:00', reason: 'locked', cookieMtime: 100 };
+
+  it('should not wait when nothing is blocked', () => {
+    expect(shouldWaitOut(null, 100, now)).toBe(false);
+  });
+
+  it('should wait out a recent block', () => {
+    expect(shouldWaitOut(state, 100, now, 6)).toBe(true);
+  });
+
+  it('should retry once the wait is over', () => {
+    expect(shouldWaitOut(state, 100, now, 1)).toBe(false);
+  });
+
+  it('should retry at once when the cookies were replaced', () => {
+    expect(shouldWaitOut(state, 200, now, 6)).toBe(false);
+  });
+});
+
+describe('ogImageUrl', () => {
+  it('should encode the slug', () => {
+    expect(ogImageUrl('2026-12-02-火事', 'https://example.com')).toBe(
+      'https://example.com/og/2026-12-02-%E7%81%AB%E4%BA%8B.png'
+    );
   });
 });
